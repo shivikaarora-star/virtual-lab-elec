@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PIC18F4550 Switch and LED Virtual Lab</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f7;color:#1f2933;font:14px/1.45 "Segoe UI",Arial,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#fff;border-bottom:3px solid #1d5f99;padding:10px 16px}
+h1{font-size:18px;margin:0}
+main{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px;padding:14px;max-width:1280px;margin:auto;align-items:start}
+.panel{background:#fff;border:1px solid #9aa5b1}
+.panel h2{margin:0;background:#3d4650;color:#fff;font-size:13px;padding:7px 12px}
+.body{padding:12px}
+.side{display:grid;gap:14px}
+button{font-family:inherit;font-size:13px;font-weight:600;border:0;border-radius:3px;padding:10px;color:#fff;cursor:pointer}
+button:focus-visible,select:focus-visible,#sw:focus-visible{outline:3px solid #f59e0b}
+label{display:block;font-weight:600;margin-bottom:8px}
+select{width:100%;padding:7px;margin-top:3px;border:1px solid #9aa5b1;background:#fff;font:inherit}
+.btns{display:grid;gap:8px}
+.red{background:#c62828}.green{background:#2e7d32}.blue{background:#1565c0}.grey{background:#5f6b77}
+pre{margin:0;background:#0b1f45;color:#dbe7ff;padding:12px;overflow:auto;max-height:430px;font:12px/1.5 Consolas,Menlo,monospace}
+svg{display:block;width:100%;max-width:640px;margin:auto;font-family:Consolas,Menlo,monospace}
+svg text{font-size:11px;fill:#1f2933}
+.w{fill:none;stroke:#7b8794;stroke-width:2}
+.w.on{stroke:#e8590c;stroke-width:3.5}
+#status{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}
+#status div{border:1px solid #cbd2d9;padding:6px;text-align:center;font-size:12px}
+#status b{display:block;font:700 18px Consolas,monospace}
+#log{margin:8px 0 0;padding:6px 6px 6px 28px;height:90px;overflow:auto;border:1px solid #cbd2d9;font-size:12px}
+#sw{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#hint{margin:4px 0;text-align:center;color:#52606d}
+#modal{position:fixed;inset:0;background:#0007;display:none;place-items:center;z-index:5}
+#modal div{background:#fff;padding:22px;width:min(90%,320px);text-align:center;border-top:5px solid #1d5f99}
+#modal button{background:#1565c0;min-width:100px}
+@media(max-width:820px){main{grid-template-columns:minmax(0,1fr);padding:8px}#status{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<header><h1>PIC18F4550 I/O Interfacing: Switch and LED</h1><button class="grey" id="reset">REFRESH / RESET</button></header>
+<main>
+<section class="panel">
+  <h2>DIAGRAM</h2>
+  <div class="body">
+    <svg id="dia" viewBox="0 0 640 640" role="group" aria-label="PIC18F4550 pinout and circuit"></svg>
+    <p id="hint"></p>
+    <label style="text-align:center;font-weight:400"><input type="checkbox" id="latch"> Keep switch pressed on click (toggle mode)</label>
+    <div id="status"></div>
+    <ol id="log" aria-live="polite"></ol>
+  </div>
+</section>
+<div class="side">
+  <section class="panel">
+    <h2>CONFIGURATION</h2>
+    <div class="body">
+      <label>Select Input Pin For Switch<select id="in"></select></label>
+      <label>Select Output Pin For LED<select id="out"></select></label>
+      <label>Select Switch Configuration<select id="swc"></select></label>
+      <label>Select LED Configuration<select id="ledc"></select></label>
+      <div class="btns">
+        <button class="red" id="gen">GENERATE CODE</button>
+        <button class="green" id="comp">COMPILE CODE</button>
+        <button class="green" id="exec">EXECUTE CODE</button>
+        <button class="blue" id="dl">DOWNLOAD PROGRAM</button>
+      </div>
+    </div>
+  </section>
+  <section class="panel">
+    <h2>GENERATED CODE</h2>
+    <pre id="code"></pre>
+  </section>
+</div>
+</main>
+<div id="modal" role="alertdialog" aria-modal="true" aria-labelledby="msg"><div><p id="msg"></p><button id="ok">Okay</button></div></div>
+<script>
+const $=id=>document.getElementById(id);
+const opts={in:[0,1,2,3,4,5,6,7].map(n=>'RC'+n),out:[0,1,2,3,4,5,6,7].map(n=>'RD'+n),swc:['Press-to-High','Press-to-Low'],ledc:['Current Sourcing','Current Sinking']};
+let code='',compiled=false,running=false,pressed=false,last='';
+
+// 44-pin TQFP, pin 1 first
+const P='RC7 RD4 RD5 RD6 RD7 VSS VDD RB0 RB1 RB2 RB3 NC NC RB4 RB5 RB6 RB7 MCLR RA0 RA1 RA2 RA3 RA4 RA5 RE0 RE1 RE2 VDD VSS OSC1 OSC2 RC0 NC NC RC1 RC2 VUSB RD0 RD1 RD2 RD3 RC4 RC5 RC6'.split(' ');
+
+function pin(i){ // tip coordinates and side
+  const s=Math.floor(i/11),k=20+(i%11)*20;
+  return [{s:'L',x:184,y:110+k},{s:'B',x:200+k,y:366},{s:'R',x:456,y:350-k},{s:'T',x:440-k,y:94}][s];
+}
+function route(name,led){ // path from pin to the bottom corner of its ring
+  const p=pin(P.indexOf(name)),l=led?130:160,r=led?510:480,t=led?40:70,b=led?420:390,end=led?r:l;
+  let d=`M${p.x} ${p.y}`;
+  if(p.s=='L') d+=`H${l}V${b}H${end}`;
+  if(p.s=='B') d+=`V${b}H${end}`;
+  if(p.s=='R') d+=led?`H${r}V${b}`:`H${r}V${b}H${l}`;
+  if(p.s=='T') d+=`V${t}H${end}V${b}`;
+  return d;
+}
+const T=(x,y,s,a='middle',extra='')=>`<text x="${x}" y="${y}" text-anchor="${a}" ${extra}>${s}</text>`;
+const W=(d,c='')=>`<path class="w ${c}" d="${d}"/>`;
+const rail=(x,y,v)=>v=='GND'?`<path class="w" d="M${x-12} ${y}h24M${x-7} ${y+5}h14M${x-3} ${y+10}h6"/>`+T(x,y+25,'GND'):W(`M${x-12} ${y}h24`)+T(x,y+16,'+5V');
+
+function state(){
+  const hi=$('swc').value=='Press-to-High',src=$('ledc').value=='Current Sourcing';
+  const port=pressed==hi?1:0;
+  const lat=(pressed==src)?1:0;
+  return {hi,src,port,lat,lit:running&&pressed};
+}
+function draw(){
+  const i=$('in').value,o=$('out').value,s=state();
+  const focused=document.activeElement&&document.activeElement.id=='sw';
+  let g='<rect x="200" y="110" width="240" height="240" rx="6" fill="#2b323a"/><circle cx="214" cy="124" r="4" fill="#cbd2d9"/>';
+  g+=T(320,226,'PIC18F4550','middle','style="fill:#fff;font-size:18px"')+T(320,246,'44-pin TQFP','middle','style="fill:#cbd2d9"');
+  P.forEach((n,k)=>{
+    const p=pin(k),c=n==i?'#e8590c':n==o?'#1d70b8':'#9aa5b1',sel=n==i||n==o;
+    const hor=p.s=='L'||p.s=='R';
+    const x=p.s=='L'?184:p.s=='R'?440:p.x-4,y=p.s=='T'?94:p.s=='B'?350:p.y-4;
+    g+=`<rect x="${x}" y="${y}" width="${hor?16:8}" height="${hor?8:16}" fill="${c}"/>`;
+    const st=`style="font-size:${sel?11:8}px;font-weight:${sel?700:400};fill:${sel?'#ffd43b':'#fff'}"`;
+    if(p.s=='L') g+=T(204,p.y+3,n,'start',st)+T(192,p.y-6,k+1,'middle','style="font-size:7px"');
+    if(p.s=='R') g+=T(436,p.y+3,n,'end',st)+T(448,p.y-6,k+1,'middle','style="font-size:7px"');
+    if(p.s=='B') g+=T(0,0,n,'start',st+` transform="translate(${p.x+3} 346) rotate(-90)"`)+T(p.x+10,362,k+1,'middle','style="font-size:7px"');
+    if(p.s=='T') g+=T(0,0,n,'end',st+` transform="translate(${p.x+3} 114) rotate(-90)"`)+T(p.x+10,104,k+1,'middle','style="font-size:7px"');
+  });
+  if(i){
+    const on=running&&s.port?'on':'', flow=running&&pressed?'on':'';
+    g+=W(route(i),on)+W('M160 390V500',on)+'<circle cx="160" cy="500" r="4"/>';
+    g+=W('M160 500H130',flow)+W('M90 500H50V520',flow)+rail(50,520,s.hi?'+5V':'GND');
+    g+=W('M160 500V520')+'<rect x="153" y="520" width="14" height="40" fill="#fff" stroke="#52606d" stroke-width="2"/>'+W('M160 560V580')+rail(160,580,s.hi?'GND':'+5V')+T(174,544,'10 kΩ','start');
+    g+=`<g id="sw" tabindex="0" role="button" aria-label="Push switch" aria-pressed="${pressed}" style="cursor:pointer;touch-action:none">
+      <rect x="78" y="455" width="64" height="65" fill="transparent"/><circle cx="90" cy="500" r="4"/><circle cx="130" cy="500" r="4"/>
+      <path class="w ${flow}" d="M86 ${pressed?500:486}H134M110 ${pressed?500:486}v-14"/>
+      <circle cx="110" cy="${pressed?482:468}" r="10" fill="${pressed?'#e8590c':'#c62828'}"/></g>`+T(110,445,'Push switch')+T(166,486,i,'start');
+  }
+  if(o){
+    const on=s.lit?'on':'';
+    g+=W(route(o,true),on)+W('M510 420V440',on)+`<rect x="503" y="440" width="14" height="38" fill="#fff" stroke="#52606d" stroke-width="2"/>`+T(495,463,'330 Ω','end')+W('M510 478V505',on);
+    if(s.lit) g+='<circle cx="510" cy="520" r="30" fill="#ff3b30" opacity=".3"/><circle cx="510" cy="520" r="21" fill="#ff3b30" opacity=".4"/>';
+    g+=`<path d="${s.src?'M496 507H524L510 532ZM496 533H524':'M496 533H524L510 508ZM496 507H524'}" fill="${s.lit?'#ff3b30':'#e4e7eb'}" stroke="#7a1f1f" stroke-width="2"/>`;
+    g+=W('M510 533V580',on)+rail(510,580,s.src?'GND':'+5V')+T(540,524,'LED '+(s.lit?'ON':'OFF'),'start')+T(516,414,o,'start');
+  }
+  $('dia').innerHTML=g;
+  if(focused&&$('sw'))$('sw').focus();
+  $('hint').textContent=running?'Press and hold the push switch (mouse, touch or Space key).':i||o?'Generate, compile and execute to start the simulation.':'Select pins to draw the circuit.';
+  const v=running?[['TRIS '+i+' / '+o,'1 / 0'],['PORT '+i,s.port],['LAT '+o,s.lat],['LED',s.lit?'ON':'OFF']]:[['TRIS (in / out)','–'],['PORT input','–'],['LAT output','–'],['LED','OFF']];
+  $('status').innerHTML=v.map(a=>`<div>${a[0]}<b>${a[1]}</b></div>`).join('');
+}
+function log(t){$('log').insertAdjacentHTML('beforeend',`<li>${t}</li>`);$('log').scrollTop=1e6}
+function press(v){
+  if(!running||v==pressed)return;
+  pressed=v;const s=state(),i=$('in').value,o=$('out').value;
+  log(`Switch ${v?'pressed':'released'}: PORT ${i} = ${s.port}, so LAT ${o} = ${s.lat}; LED ${s.lit?'ON':'OFF'}`);
+  draw();
+}
+
+function stamp(){
+  const d=new Date(),z=n=>String(n).padStart(2,'0');
+  return `// Date: ${z(d.getDate())}/${z(d.getMonth()+1)}/${d.getFullYear()} Time ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;
+}
+function build(){
+  const i=$('in').value,o=$('out').value,s=state(),a=i.slice(2),b=o.slice(2),usb=a==4||a==5;
+  const h=v=>'0x0'+v;
+  return `#include<pic18fregs.h>
+#include<delay.h>
+
+#pragma config XINST=OFF, FOSC = INTOSCIO_EC, WDT = OFF, LVP = OFF
+
+// Switch on ${i} (${$('swc').value}), LED on ${o} (${$('ledc').value})
+${usb?`// ${i} is input only and has no TRIS bit`:`#define SW_TRIS   TRISCbits.TRISC${a}`}
+#define SW_PORT   PORTCbits.RC${a}
+#define LED_TRIS  TRISDbits.TRISD${b}
+#define LED_LAT   LATDbits.LATD${b}
+
+void main(void)
+{
+${usb?`    UCONbits.USBEN = 0;   // USB module off
+    UCFGbits.UTRDIS = 1;  // transceiver off: ${i} works as input`:'    SW_TRIS = 1;          // input'}
+    LED_TRIS = 0;         // output
+    LED_LAT = ${h(s.src?0:1)};       // LED off at start
+
+    while(1)
+    {
+        if(SW_PORT == ${h(s.hi?1:0)})   // pressed
+        {
+            LED_LAT = ${h(s.src?1:0)};   // LED ON
+        }
+        else
+        {
+            LED_LAT = ${h(s.src?0:1)};   // LED OFF
+        }
+        delay1ktcy(5);        // about 20 ms at 1 MHz
+    }
+}
+`;
+}
+function showCode(){$('code').textContent=code?stamp()+'\n'+code:'// Select all four options, then press GENERATE CODE.'}
+function modal(t){$('msg').textContent=t;$('modal').style.display='grid';$('ok').focus()}
+function invalidate(){code='';compiled=running=pressed=false;$('log').innerHTML='';showCode();draw()}
+
+$('ok').onclick=()=>$('modal').style.display='none';
+$('gen').onclick=()=>{
+  if(Object.keys(opts).some(k=>!$(k).value))return modal('Please select all four options first');
+  invalidate();code=build();showCode();modal('Code Generated Successfully.');
+};
+$('comp').onclick=()=>{
+  if(!code)return modal('Please Generate The Code First');
+  compiled=true;modal('Code Compiled Successfully.');
+};
+$('exec').onclick=()=>{
+  if(!compiled)return modal('Please Compile The Code First');
+  if(running)return;
+  running=true;$('log').innerHTML='';
+  log(`TRIS ${$('in').value} = 1 (input), TRIS ${$('out').value} = 0 (output)`);
+  log('Entered while(1). Switch released, LED OFF');draw();
+};
+$('dl').onclick=()=>{
+  if(!code)return modal('Please Generate The Code First');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([stamp()+'\n'+code],{type:'text/x-c'}));
+  a.download='pic18f4550_io.c';document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+$('reset').onclick=()=>{Object.keys(opts).forEach(k=>$(k).value='');$('latch').checked=false;$('modal').style.display='none';invalidate()};
+
+const dia=$('dia');
+dia.addEventListener('pointerdown',e=>{if(e.target.closest('#sw')){e.preventDefault();press($('latch').checked?!pressed:true)}});
+const release=()=>{if(!$('latch').checked)press(false)};
+['pointerup','pointercancel','blur'].forEach(n=>addEventListener(n,release));
+dia.addEventListener('keydown',e=>{if((e.key==' '||e.key=='Enter')&&e.target.id=='sw'){e.preventDefault();if(!e.repeat)press($('latch').checked?!pressed:true)}});
+addEventListener('keyup',e=>{if(e.key==' '||e.key=='Enter')release()});
+$('latch').onchange=()=>{if(!$('latch').checked)press(false)};
+
+for(const k in opts){
+  $(k).innerHTML='<option value="">-- Select --</option>'+opts[k].map(v=>v=='RC3'?'<option disabled>RC3 (not on PIC18F4550)</option>':`<option>${v}</option>`).join('');
+  $(k).onchange=invalidate;
+}
+setInterval(()=>{if(code){const p=$('code'),y=p.scrollTop;showCode();p.scrollTop=y}},1000);
+invalidate();
+</script>
+</body>
+</html>
